@@ -122,9 +122,9 @@ data class AppConfig(
     val logprobsCount: String = "",
 
     // Veracity / Anti-Hallucination & Grounding Tools
-    val strictVeracityMode: Boolean = false,
-    val enableGoogleSearch: Boolean = false,
-    val enableCodeExecution: Boolean = false,
+    val strictVeracityMode: Boolean = true,
+    val enableGoogleSearch: Boolean = true,
+    val enableCodeExecution: Boolean = true,
     val enableUrlContext: Boolean = false,
     val toolCallingMode: String = "", // "", "AUTO", "ANY", "NONE", "VALIDATED"
     val customToolsJson: String = "",

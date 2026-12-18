@@ -104,6 +104,7 @@ fun MainRoot(
     var config by remember { mutableStateOf(configStore.load()) }
     var showAdminConsole by remember { mutableStateOf(false) }
     var inspectedTrace by remember { mutableStateOf<WireTrace?>(null) }
+    var showRishBridge by remember { mutableStateOf(false) }
 
     val mustBlockEntireApp = !isProvisioned || (authManager.isLoginRequiredOnLaunch() && !isUnlocked)
 
@@ -419,6 +420,17 @@ fun MainRoot(
                 TextButton(
                     onClick = {
                         if (isUnlocked) {
+                            showRishBridge = true
+                        } else {
+                            showConsoleLoginPrompt = true
+                        }
+                    }
+                ) {
+                    Text("Rish")
+                }
+                TextButton(
+                    onClick = {
+                        if (isUnlocked) {
                             showAdminConsole = true
                         } else {
                             openConsoleAfterLogin = true
@@ -730,6 +742,10 @@ fun MainRoot(
             },
             onDismiss = { showAdminConsole = false }
         )
+    }
+
+    if (showRishBridge && isUnlocked) {
+        RishBridgeDialog(onDismiss = { showRishBridge = false })
     }
 
     if (inspectedTrace != null) {
