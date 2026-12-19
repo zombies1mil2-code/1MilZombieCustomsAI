@@ -101,12 +101,21 @@ fun MainRoot(
     var showConsoleLoginPrompt by remember { mutableStateOf(false) }
     var openConsoleAfterLogin by remember { mutableStateOf(false) }
 
+    val context = LocalContext.current
+    val activity = context as? android.app.Activity
+    val memoryStore = remember { SelfLearningMemoryStore(context) }
+    val quantumVault = remember { QuantumVaultManager(context) }
     var config by remember { mutableStateOf(configStore.load()) }
+    LaunchedEffect(config.discreetScreenShield, activity) {
+        if (activity != null) {
+            DiscreetPrivacyGuard.setScreenCaptureProtection(activity, config.discreetScreenShield)
+        }
+    }
     var showAdminConsole by remember { mutableStateOf(false) }
+    var showOverrides by remember { mutableStateOf(false) }
     var inspectedTrace by remember { mutableStateOf<WireTrace?>(null) }
-    var showRishBridge by remember { mutableStateOf(false) }
 
-    val mustBlockEntireApp = !isProvisioned || (authManager.isLoginRequiredOnLaunch() && !isUnlocked)
+    val mustBlockEntireApp = !isProvisioned || !isUnlocked
 
     if (mustBlockEntireApp) {
         AdminGateScreen(
@@ -146,7 +155,6 @@ fun MainRoot(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    val context = LocalContext.current
     var nextMessageId by remember { mutableLongStateOf(1L) }
     var messages by remember { mutableStateOf(listOf<ChatMessage>()) }
     var inputText by remember { mutableStateOf("") }
@@ -256,9 +264,28 @@ fun MainRoot(
         val job = scope.launch {
             scrollToBottom()
             try {
+                val lastUserText = historyForApi.lastOrNull { it.role == "user" }?.text.orEmpty()
+                val (smartTunedConfig, smartPlan) = SmartAssistantBrain.analyzeAndOptimize(
+                    rawPrompt = lastUserText,
+                    baseConfig = config,
+                    autoRedactOutboundSecrets = config.outboundSecretDlp,
+                    smartThinkingRouting = config.smartAutoThinking
+                )
+                val sanitizedHistory = if (smartPlan.redactedSecretsCount > 0 && historyForApi.isNotEmpty()) {
+                    historyForApi.dropLast(1) + historyForApi.last().copy(text = smartPlan.sanitizedPrompt)
+                } else historyForApi
+                val effectiveConfig = if (smartTunedConfig.selfLearningMemory) {
+                    val memBlock = memoryStore.formatContextBlock()
+                    if (memBlock.isNotBlank()) {
+                        val mergedSys = listOf(smartTunedConfig.systemInstruction.trim(), memBlock)
+                            .filter { it.isNotEmpty() }
+                            .joinToString("\n\n")
+                        smartTunedConfig.copy(systemInstruction = mergedSys)
+                    } else smartTunedConfig
+                } else smartTunedConfig
                 val result = client.sendConversation(
-                    history = historyForApi,
-                    config = config,
+                    history = sanitizedHistory,
+                    config = effectiveConfig,
                     onStreamUpdate = { snap ->
                         messages = messages.map { existing ->
                             if (existing.id == assistantMsgId) {
@@ -294,6 +321,10 @@ fun MainRoot(
                         } else ""
                         val lpInfo = reply.usage.avgLogprobs?.let { " • logp:${"%.2f".format(it)}" } ?: ""
                         val frInfo = if (reply.finishReason.isNotBlank()) " • ${reply.finishReason}" else ""
+                        if (config.selfLearningMemory) {
+                            val lastUser = historyForApi.lastOrNull { it.role == "user" }?.text.orEmpty()
+                            memoryStore.recordTurnFacts(lastUser, reply.text)
+                        }
 
                         messages.map { existing ->
                             if (existing.id == assistantMsgId) {
@@ -320,7 +351,7 @@ fun MainRoot(
                         messages.map { existing ->
                             if (existing.id == assistantMsgId) {
                                 existing.copy(
-                                    text = err.message ?: "Request failed",
+                                    text = DiagnosticRunner.redactSecrets(err.message ?: "Request failed"),
                                     wireTrace = errTrace,
                                     metaBadge = "$aiLabel ERROR" + (errTrace?.let { " • HTTP ${it.httpStatus}" } ?: ""),
                                     isStreaming = false,
@@ -420,13 +451,29 @@ fun MainRoot(
                 TextButton(
                     onClick = {
                         if (isUnlocked) {
-                            showRishBridge = true
+                            showOverrides = true
                         } else {
                             showConsoleLoginPrompt = true
                         }
                     }
                 ) {
-                    Text("Rish")
+                    Text("Overrides")
+                }
+                TextButton(
+                    onClick = {
+                        config = configStore.load()
+                        authManager.setAutoLockMinutes(config.autoLockTimeoutMins)
+                        val memCount = memoryStore.loadFacts().size
+                        messages = messages + ChatMessage(
+                            id = nextMessageId++,
+                            role = "model",
+                            text = "Config updated (v7.0): model=${config.model}, safety=${config.globalSafetyMode}, memoryFacts=$memCount.",
+                            metaBadge = "system-sync",
+                            excludeFromHistory = true
+                        )
+                    }
+                ) {
+                    Text("Update")
                 }
                 TextButton(
                     onClick = {
@@ -656,7 +703,37 @@ fun MainRoot(
                             text = userText,
                             attachments = attached
                         )
-                        dispatchConversation(messages + userMsg)
+                        val routed = SystemArchitectureRouter.parse(userMsg.text)
+                if (routed != null && routed.route == "/agent" && attached.isEmpty()) {
+                    val updatedMessages = messages + userMsg
+                    messages = updatedMessages
+                    isLoading = true
+                    val job = scope.launch {
+                        val cmdToRun = routed.argument.ifBlank { "id && getprop ro.build.version.release" }
+                        val diagRes = SystemArchitectureRouter.executeBridgeWithBackoff(
+                            bridgeUrl = config.localBridgeUrl,
+                            authToken = config.bridgeAuthToken,
+                            endpointPath = "/exec",
+                            command = cmdToRun
+                        )
+                        val replyText = diagRes.fold(
+                            onSuccess = { raw -> "[/agent • /exec]\n$raw" },
+                            onFailure = { err ->
+                                "[/agent • bridge unavailable: ${DiagnosticRunner.redactSecrets(err.message ?: "error")}]\nForwarding goal to $aiLabel."
+                            }
+                        )
+                        messages = updatedMessages + ChatMessage(
+                            id = nextMessageId++,
+                            role = "model",
+                            text = replyText,
+                            metaBadge = "$aiLabel • /agent"
+                        )
+                        isLoading = false
+                    }
+                    activeJob = job
+                } else {
+                    dispatchConversation(messages + userMsg)
+                }
                     }
                 ) {
                     Text("Send")
@@ -703,6 +780,19 @@ fun MainRoot(
         )
     }
 
+    if (showOverrides && isUnlocked) {
+        StudioOverridesDialog(
+            initialConfig = config,
+            authManager = authManager,
+            onSaveOverrides = { updated ->
+                config = updated
+                configStore.save(updated)
+            },
+            onLockNow = { isUnlocked = false },
+            onDismiss = { showOverrides = false }
+        )
+    }
+
     if (showAdminConsole && isUnlocked) {
         AdminControlCenterDialog(
             initialConfig = config,
@@ -728,24 +818,11 @@ fun MainRoot(
             onLockSession = {
                 isUnlocked = false
             },
-            onWipeAll = {
-                activeJob?.cancel()
-                authManager.wipeAllAuthAndKeystore(configStore.prefs)
-                messages = emptyList()
-                config = AppConfig()
-                showAdminConsole = false
-                isUnlocked = false
-                isProvisioned = false
-            },
             onOpenWireInspector = { trace ->
                 inspectedTrace = trace
             },
             onDismiss = { showAdminConsole = false }
         )
-    }
-
-    if (showRishBridge && isUnlocked) {
-        RishBridgeDialog(onDismiss = { showRishBridge = false })
     }
 
     if (inspectedTrace != null) {

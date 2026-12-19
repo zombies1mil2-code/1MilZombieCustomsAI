@@ -122,9 +122,9 @@ data class AppConfig(
     val logprobsCount: String = "",
 
     // Veracity / Anti-Hallucination & Grounding Tools
-    val strictVeracityMode: Boolean = true,
-    val enableGoogleSearch: Boolean = true,
-    val enableCodeExecution: Boolean = true,
+    val strictVeracityMode: Boolean = false,
+    val enableGoogleSearch: Boolean = false,
+    val enableCodeExecution: Boolean = false,
     val enableUrlContext: Boolean = false,
     val toolCallingMode: String = "", // "", "AUTO", "ANY", "NONE", "VALIDATED"
     val customToolsJson: String = "",
@@ -133,7 +133,19 @@ data class AppConfig(
     val globalSafetyMode: String = "OFF", // Threshold or "PER_CATEGORY" or "OMIT"
     val perCategorySafety: Map<String, String> = ALL_HARM_CATEGORIES.associateWith { "OFF" },
     val systemInstruction: String = "",
-    val rawJsonOverride: String = ""
+    val rawJsonOverride: String = "",
+    val anthropicKey: String = "",
+    val localBridgeUrl: String = "http://127.0.0.1:8765/exec",
+    val bridgeAuthToken: String = "",
+    val unfilteredDirectStyle: Boolean = true,
+    val noLimitsMode: Boolean = true,
+    val noGuardsMode: Boolean = true,
+    val autoRetryModelFallback: Boolean = true,
+    val selfLearningMemory: Boolean = true,
+    val autoLockTimeoutMins: Int = 0,
+    val discreetScreenShield: Boolean = true,
+    val smartAutoThinking: Boolean = true,
+    val outboundSecretDlp: Boolean = true
 ) {
     fun resolvedAiDisplayName(): String = aiName.trim().ifEmpty { DEFAULT_AI_NAME }
 
@@ -149,12 +161,16 @@ data class AppConfig(
         if (idLine.isNotBlank()) {
             sections.add(idLine)
         }
+        if (unfilteredDirectStyle) {
+            sections.add("Direct output mode: zero filler, preambles, or hedging.")
+        }
         if (strictVeracityMode) {
             sections.add(VeracityContract.DIRECTIVE_TEXT)
         }
         if (systemInstruction.isNotBlank()) {
             sections.add(systemInstruction.trim())
         }
+        sections.add(SystemArchitectureRouter.buildSystemContract(this))
         return sections.joinToString("\n\n")
     }
 
@@ -208,6 +224,20 @@ data class AppConfig(
         obj.put("perCategorySafety", safetyObj)
         obj.put("systemInstruction", systemInstruction)
         obj.put("rawJsonOverride", rawJsonOverride)
+        if (includeSecrets) {
+            obj.put("anthropicKey", anthropicKey)
+            obj.put("bridgeAuthToken", bridgeAuthToken)
+        }
+        obj.put("localBridgeUrl", localBridgeUrl)
+        obj.put("unfilteredDirectStyle", unfilteredDirectStyle)
+        obj.put("noLimitsMode", noLimitsMode)
+        obj.put("noGuardsMode", noGuardsMode)
+        obj.put("autoRetryModelFallback", autoRetryModelFallback)
+        obj.put("selfLearningMemory", selfLearningMemory)
+        obj.put("autoLockTimeoutMins", autoLockTimeoutMins)
+        obj.put("discreetScreenShield", discreetScreenShield)
+        obj.put("smartAutoThinking", smartAutoThinking)
+        obj.put("outboundSecretDlp", outboundSecretDlp)
         return obj.toString(2)
     }
 
@@ -260,30 +290,45 @@ data class AppConfig(
                 globalSafetyMode = obj.optString("globalSafetyMode", "OFF"),
                 perCategorySafety = perCat,
                 systemInstruction = obj.optString("systemInstruction", ""),
-                rawJsonOverride = obj.optString("rawJsonOverride", "")
+                rawJsonOverride = obj.optString("rawJsonOverride", ""),
+                anthropicKey = obj.optString("anthropicKey", ""),
+                localBridgeUrl = obj.optString("localBridgeUrl", "http://127.0.0.1:8765/exec"),
+                bridgeAuthToken = obj.optString("bridgeAuthToken", ""),
+                unfilteredDirectStyle = obj.optBoolean("unfilteredDirectStyle", true),
+                noLimitsMode = obj.optBoolean("noLimitsMode", true),
+                noGuardsMode = obj.optBoolean("noGuardsMode", true),
+                autoRetryModelFallback = obj.optBoolean("autoRetryModelFallback", true),
+                selfLearningMemory = obj.optBoolean("selfLearningMemory", true),
+                autoLockTimeoutMins = obj.optInt("autoLockTimeoutMins", 0),
+                discreetScreenShield = obj.optBoolean("discreetScreenShield", true),
+                smartAutoThinking = obj.optBoolean("smartAutoThinking", true),
+                outboundSecretDlp = obj.optBoolean("outboundSecretDlp", true)
             )
         }
     }
 }
 
 class ConfigStore(context: Context, private val authManager: AdminAuthManager) {
+    private val pqcVault = QuantumVaultManager(context)
     val prefs: SharedPreferences =
-        context.getSharedPreferences("zombi_admin_config_v5", Context.MODE_PRIVATE)
+        context.getSharedPreferences("zombi_admin_config_v75_pqc", Context.MODE_PRIVATE)
 
     companion object {
         private const val KEY_CONFIG_JSON = "config_non_secret_json"
         private const val KEY_ENC_API_KEY = "enc_api_key"
         private const val KEY_ENC_HEADERS = "enc_custom_headers"
+        private const val KEY_ENC_ANTHROPIC = "enc_anthropic_key"
+        private const val KEY_ENC_BRIDGE_TOKEN = "enc_bridge_token"
     }
 
     fun load(): AppConfig {
-        val encKey = prefs.getString(KEY_ENC_API_KEY, "") ?: ""
-        val encHeaders = prefs.getString(KEY_ENC_HEADERS, "") ?: ""
-        val apiKey = authManager.decryptSecret(encKey)
-        val headers = authManager.decryptSecret(encHeaders)
+        val apiKey = pqcVault.decryptQuantumHybrid(prefs.getString(KEY_ENC_API_KEY, "") ?: "")
+        val headers = pqcVault.decryptQuantumHybrid(prefs.getString(KEY_ENC_HEADERS, "") ?: "")
+        val anthropicKey = pqcVault.decryptQuantumHybrid(prefs.getString(KEY_ENC_ANTHROPIC, "") ?: "")
+        val bridgeToken = pqcVault.decryptQuantumHybrid(prefs.getString(KEY_ENC_BRIDGE_TOKEN, "") ?: "")
 
         val rawJson = prefs.getString(KEY_CONFIG_JSON, null)
-        return if (rawJson.isNullOrBlank()) {
+        val base = if (rawJson.isNullOrBlank()) {
             AppConfig(apiKey = apiKey, customHeadersJson = headers)
         } else {
             try {
@@ -292,16 +337,26 @@ class ConfigStore(context: Context, private val authManager: AdminAuthManager) {
                 AppConfig(apiKey = apiKey, customHeadersJson = headers)
             }
         }
+        return base.copy(
+            apiKey = apiKey.ifEmpty { base.apiKey },
+            customHeadersJson = headers.ifEmpty { base.customHeadersJson },
+            anthropicKey = anthropicKey.ifEmpty { base.anthropicKey },
+            bridgeAuthToken = bridgeToken.ifEmpty { base.bridgeAuthToken }
+        )
     }
 
     fun save(config: AppConfig) {
         val nonSecretJson = config.toExportJson(includeSecrets = false)
-        val encKey = authManager.encryptSecret(config.apiKey.trim())
-        val encHeaders = authManager.encryptSecret(config.customHeadersJson.trim())
+        val encKey = pqcVault.encryptQuantumHybrid(config.apiKey.trim())
+        val encHeaders = pqcVault.encryptQuantumHybrid(config.customHeadersJson.trim())
+        val encAnthropic = pqcVault.encryptQuantumHybrid(config.anthropicKey.trim())
+        val encBridge = pqcVault.encryptQuantumHybrid(config.bridgeAuthToken.trim())
         prefs.edit()
             .putString(KEY_CONFIG_JSON, nonSecretJson)
             .putString(KEY_ENC_API_KEY, encKey)
             .putString(KEY_ENC_HEADERS, encHeaders)
+            .putString(KEY_ENC_ANTHROPIC, encAnthropic)
+            .putString(KEY_ENC_BRIDGE_TOKEN, encBridge)
             .apply()
     }
 }
@@ -345,5 +400,51 @@ object ChatHistorySerializer {
             )
         }
         return out
+    }
+}
+
+
+class SelfLearningMemoryStore(context: Context) {
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("zombi_memory_v62", Context.MODE_PRIVATE)
+
+    fun loadFacts(): List<String> {
+        val raw = prefs.getString("facts_json", "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i, "").trim().takeIf { it.isNotEmpty() } }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun recordTurnFacts(userText: String, assistantText: String) {
+        val existing = loadFacts().toMutableList()
+        val candidates = listOf(userText, assistantText)
+            .flatMap { it.lines() }
+            .map { it.trim() }
+            .filter { line ->
+                line.length in 12..220 &&
+                    (line.contains(":") || line.startsWith("- ") || line.contains("build", ignoreCase = true) || line.contains("config", ignoreCase = true))
+            }
+        for (c in candidates.take(4)) {
+            if (existing.none { it.equals(c, ignoreCase = true) }) {
+                existing.add(c)
+            }
+        }
+        val trimmed = existing.takeLast(40)
+        val arr = JSONArray()
+        trimmed.forEach { arr.put(it) }
+        prefs.edit().putString("facts_json", arr.toString()).apply()
+    }
+
+    fun formatContextBlock(): String {
+        val facts = loadFacts()
+        if (facts.isEmpty()) return ""
+        return "Remembered session facts:\n" + facts.takeLast(12).joinToString("\n") { "- $it" }
+    }
+
+    fun clear() {
+        prefs.edit().remove("facts_json").apply()
     }
 }

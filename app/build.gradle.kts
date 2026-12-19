@@ -11,8 +11,8 @@ android {
         applicationId = "com.zombiecustoms.onemil.ai"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "7.0-zombi-rish"
+        versionCode = 14
+        versionName = "7.6-zombi-immutable-pqc"
     }
 
     buildTypes {
@@ -41,6 +41,13 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+        }
+    }
 }
 
 dependencies {
@@ -54,4 +61,5 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
 }

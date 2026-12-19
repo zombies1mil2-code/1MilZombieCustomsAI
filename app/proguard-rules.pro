@@ -1,1 +1,5 @@
-# Keep rules if release minification is enabled later
+-keep class org.bouncycastle.crypto.** { *; }
+-keep class org.bouncycastle.jcajce.** { *; }
+-dontwarn org.bouncycastle.jsse.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**

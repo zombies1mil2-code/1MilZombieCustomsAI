@@ -43,12 +43,10 @@ fun AdminGateScreen(
     onCancelIfOptional: (() -> Unit)? = null
 ) {
     val isProvisioned = remember { mutableStateOf(authManager.isProvisioned()) }
-    var username by remember {
-        mutableStateOf(if (isProvisioned.value) authManager.getAdminUsername() else "admin")
-    }
+    var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
-    var requireOnLaunch by remember { mutableStateOf(true) }
+    var understandIrreversible by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
 
@@ -76,7 +74,11 @@ fun AdminGateScreen(
             )
 
             Text(
-                text = if (isProvisioned.value) "ZOMBI ADMIN / DEV LOGIN" else "PROVISION ZOMBI ADMIN / DEV ROOT",
+                text = if (isProvisioned.value) {
+                    "EXCLUSIVE OWNER PQC LOGIN"
+                } else {
+                    "ONE-TIME IMMUTABLE OWNER SEAL"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 color = Color(0xFFE6F4EC),
                 fontWeight = FontWeight.Bold
@@ -84,12 +86,19 @@ fun AdminGateScreen(
 
             Text(
                 text = if (isProvisioned.value) {
-                    "Authenticate with your local PBKDF2-HMAC-SHA256 Admin credentials to unlock Zombi and full API, safety, grounding, and raw wire controls."
+                    "Vault is permanently bound to the registered Owner via NIST ML-KEM-1024 + ML-DSA-87 + Hardware Keystore. Password reset, account overwrite, and recovery are disabled."
                 } else {
-                    "Create local Admin / Developer credentials for 1MilZombieCustomsAI. Passwords are hashed with PBKDF2-HMAC-SHA256 (120,000 rounds + 16-byte SecureRandom salt), and API secrets are encrypted via AndroidKeyStore AES-256-GCM."
+                    "Register the sole Owner identity. Your credentials will be sealed with hybrid Post-Quantum ML-KEM-1024 + ML-DSA-87 + PBKDF2-HMAC-SHA512 (210,000 rounds). Once set, there is NO password reset, NO credential change, and NO account wipe."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFF9AA8A1)
+            )
+
+            Text(
+                text = authManager.pqcStatusLine(),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = Color(0xFF4FD1C5)
             )
 
             OutlinedTextField(
@@ -98,7 +107,7 @@ fun AdminGateScreen(
                     username = it
                     errorMessage = ""
                 },
-                label = { Text("Admin Username") },
+                label = { Text("Owner Username") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -109,7 +118,7 @@ fun AdminGateScreen(
                     password = it
                     errorMessage = ""
                 },
-                label = { Text("Admin Password") },
+                label = { Text(if (isProvisioned.value) "Owner Password" else "Owner Password (min 8 chars)") },
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 singleLine = true,
@@ -128,7 +137,7 @@ fun AdminGateScreen(
                         confirmPassword = it
                         errorMessage = ""
                     },
-                    label = { Text("Confirm Password") },
+                    label = { Text("Confirm Owner Password") },
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     singleLine = true,
@@ -136,18 +145,21 @@ fun AdminGateScreen(
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF1A1518), RoundedCornerShape(10.dp))
+                        .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "Require Admin Login at App Launch",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFD5E5DC)
+                    Checkbox(
+                        checked = understandIrreversible,
+                        onCheckedChange = { understandIrreversible = it }
                     )
-                    Switch(
-                        checked = requireOnLaunch,
-                        onCheckedChange = { requireOnLaunch = it }
+                    Text(
+                        text = "I understand this Owner seal is permanent: nobody (including me) can reset or change this login once locked.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFFFCC80)
                     )
                 }
             }
@@ -171,13 +183,18 @@ fun AdminGateScreen(
                 }
 
                 Button(
+                    enabled = if (isProvisioned.value) {
+                        username.isNotBlank() && password.isNotEmpty()
+                    } else {
+                        understandIrreversible && username.isNotBlank() && password.isNotEmpty()
+                    },
                     onClick = {
                         if (!isProvisioned.value) {
                             if (password != confirmPassword) {
                                 errorMessage = "Passwords do not match."
                                 return@Button
                             }
-                            when (val res = authManager.provisionAdmin(username, password, requireOnLaunch)) {
+                            when (val res = authManager.provisionOwner(username, password)) {
                                 is AuthResult.Success -> {
                                     isProvisioned.value = true
                                     onAuthenticated()
@@ -192,7 +209,7 @@ fun AdminGateScreen(
                         }
                     }
                 ) {
-                    Text(if (isProvisioned.value) "Unlock Zombi Admin" else "Provision & Unlock")
+                    Text(if (isProvisioned.value) "Verify PQC & Unlock" else "Seal Owner Permanently")
                 }
             }
         }
@@ -210,7 +227,6 @@ fun AdminControlCenterDialog(
     onInjectTurn: (role: String, text: String) -> Unit,
     onReplaceMessages: (List<ChatMessage>) -> Unit,
     onLockSession: () -> Unit,
-    onWipeAll: () -> Unit,
     onOpenWireInspector: (WireTrace) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -234,15 +250,9 @@ fun AdminControlCenterDialog(
     var jsonTransferBuffer by remember { mutableStateOf("") }
     var includeSecretsOnExport by remember { mutableStateOf(false) }
 
-    // Credential rotation state
-    var currentPwd by remember { mutableStateOf("") }
-    var newAdminUser by remember { mutableStateOf(authManager.getAdminUsername()) }
-    var newAdminPwd by remember { mutableStateOf("") }
     var securityStatus by remember { mutableStateOf("") }
-    var requireOnLaunch by remember { mutableStateOf(authManager.isLoginRequiredOnLaunch()) }
     var autoLockMinutes by remember { mutableIntStateOf(authManager.getAutoLockMinutes()) }
     var enforceCooldown by remember { mutableStateOf(authManager.isCooldownEnforced()) }
-    var confirmWipeStep by remember { mutableStateOf(false) }
 
     fun validateDraftJsonFields(cfg: AppConfig): String? {
         if (cfg.baseUrl.trim().isEmpty()) return "Base URL cannot be empty."
@@ -1125,16 +1135,33 @@ fun AdminControlCenterDialog(
                             )
 
                             HorizontalDivider(color = Color(0xFF222D32))
-                            SectionHeader("Admin Session Policies & Credential Rotation")
+                            SectionHeader("Immutable PQC Owner Lock & Session Shield")
 
-                            SwitchRow(
-                                label = "Require Admin Login on App Launch (OFF = Gate Admin Console Only)",
-                                checked = requireOnLaunch,
-                                onCheckedChange = {
-                                    requireOnLaunch = it
-                                    authManager.setLoginRequiredOnLaunch(it)
-                                }
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF101916), RoundedCornerShape(10.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "PERMANENT OWNER SEAL ACTIVE (NO RESET / NO OVERWRITE)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFF39FF88),
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = authManager.pqcStatusLine(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color(0xFF4FD1C5)
+                                )
+                                Text(
+                                    text = "Cold-launch Owner authentication is permanently enforced. Password reset, credential rotation, and vault wipe endpoints have been removed from code.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFF9AA8A1)
+                                )
+                            }
 
                             SwitchRow(
                                 label = "Enforce 30s Cooldown After 5 Failed Login Attempts",
@@ -1151,7 +1178,7 @@ fun AdminControlCenterDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text("Auto-Lock:", style = MaterialTheme.typography.labelMedium)
-                                for (mins in listOf(0 to "Never", 5 to "5m", 15 to "15m", 60 to "60m")) {
+                                for (mins in listOf(1 to "1m", 5 to "5m", 15 to "15m", 60 to "60m", 0 to "Manual")) {
                                     FilterChip(
                                         selected = autoLockMinutes == mins.first,
                                         onClick = {
@@ -1163,49 +1190,6 @@ fun AdminControlCenterDialog(
                                 }
                             }
 
-                            OutlinedTextField(
-                                value = currentPwd,
-                                onValueChange = { currentPwd = it },
-                                label = { Text("Current Admin Password") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = newAdminUser,
-                                    onValueChange = { newAdminUser = it },
-                                    label = { Text("New Admin Username") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedTextField(
-                                    value = newAdminPwd,
-                                    onValueChange = { newAdminPwd = it },
-                                    label = { Text("New Password") },
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-
-                            OutlinedButton(
-                                enabled = currentPwd.isNotEmpty() && newAdminPwd.isNotEmpty(),
-                                onClick = {
-                                    when (val res = authManager.rotateCredentials(currentPwd, newAdminUser, newAdminPwd)) {
-                                        is AuthResult.Success -> {
-                                            currentPwd = ""
-                                            newAdminPwd = ""
-                                            securityStatus = "Admin credentials rotated (PBKDF2-HMAC-SHA256 re-salted)."
-                                        }
-                                        is AuthResult.Failure -> securityStatus = res.reason
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Rotate Admin Username & Password")
-                            }
-
                             if (securityStatus.isNotEmpty()) {
                                 Text(
                                     text = securityStatus,
@@ -1214,36 +1198,14 @@ fun AdminControlCenterDialog(
                                 )
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onLockSession()
+                                },
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        onDismiss()
-                                        onLockSession()
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Lock Admin Now")
-                                }
-
-                                Button(
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF7A1F2B),
-                                        contentColor = Color.White
-                                    ),
-                                    onClick = {
-                                        if (!confirmWipeStep) {
-                                            confirmWipeStep = true
-                                        } else {
-                                            onWipeAll()
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(if (confirmWipeStep) "Tap Again to Confirm Wipe" else "Wipe Vault & Reset")
-                                }
+                                Text("Lock Owner Vault Now")
                             }
                         }
                     }
