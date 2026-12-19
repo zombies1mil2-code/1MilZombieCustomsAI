@@ -75,7 +75,9 @@ object SystemArchitectureRouter {
             .put("env", JSONObject().put("RISH_APPLICATION_ID", "com.termux"))
 
         var lastErr: Exception? = null
-        for (attempt in 1..maxAttempts.coerceAtLeast(1)) {
+        val totalAttempts = maxAttempts.coerceAtLeast(1)
+        for (attempt in 1..totalAttempts) {
+            var shouldRetryBackoff = false
             try {
                 val req = Request.Builder()
                     .url(url)
@@ -87,25 +89,29 @@ object SystemArchitectureRouter {
                     }
                     .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
-                http.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (resp.code == 503 || resp.code == 429) {
-                        lastErr = RuntimeException("Bridge HTTP ${resp.code} on attempt $attempt")
-                        if (attempt < maxAttempts) {
-                            delay((400L * (1 shl (attempt - 1))).coerceAtMost(4000L))
-                            continue
-                        }
+                val (statusCode, isOk, body) = http.newCall(req).execute().use { resp ->
+                    Triple(resp.code, resp.isSuccessful, resp.body?.string().orEmpty())
+                }
+                if (statusCode == 503 || statusCode == 429) {
+                    lastErr = RuntimeException("Bridge HTTP $statusCode on attempt $attempt")
+                    if (attempt < totalAttempts) {
+                        shouldRetryBackoff = true
+                    } else {
+                        return@withContext Result.failure(RuntimeException("Bridge HTTP $statusCode: $body"))
                     }
-                    if (!resp.isSuccessful) {
-                        return@withContext Result.failure(RuntimeException("Bridge HTTP ${resp.code}: $body"))
-                    }
+                } else if (!isOk) {
+                    return@withContext Result.failure(RuntimeException("Bridge HTTP $statusCode: $body"))
+                } else {
                     return@withContext Result.success(body)
                 }
             } catch (e: Exception) {
                 lastErr = e
-                if (attempt < maxAttempts) {
-                    delay((400L * (1 shl (attempt - 1))).coerceAtMost(4000L))
+                if (attempt < totalAttempts) {
+                    shouldRetryBackoff = true
                 }
+            }
+            if (shouldRetryBackoff) {
+                delay((400L * (1 shl (attempt - 1))).coerceAtMost(4000L))
             }
         }
         Result.failure(lastErr ?: RuntimeException("Bridge request failed"))
