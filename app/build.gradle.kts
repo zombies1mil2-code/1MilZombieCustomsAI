@@ -11,8 +11,8 @@ android {
         applicationId = "com.zombiecustoms.onemil.ai"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "7.7-zombi-immutable-pqc"
+        versionCode = 16
+        versionName = "7.8-zombi-immutable-pqc"
     }
 
     buildTypes {

@@ -48,7 +48,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: latest-apk
-          name: "1MilZombieCustomsAI (Zombi v7.7 PQC) — Direct Android APK"
+          name: "1MilZombieCustomsAI (Zombi v7.8 PQC) — Direct Android APK"
           body: "Tap **1MilZombieCustomsAI.apk** under Assets below on your Android phone to download and install directly."
           files: 1MilZombieCustomsAI.apk
           fail_on_unmatched_files: true
