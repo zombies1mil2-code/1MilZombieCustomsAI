@@ -19,6 +19,10 @@ import org.bouncycastle.crypto.params.MLKEMParameters
 import org.bouncycastle.crypto.params.MLKEMPrivateKeyParameters
 import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters
 import org.bouncycastle.crypto.signers.MLDSASigner
+import org.bouncycastle.crypto.util.PrivateKeyFactory
+import org.bouncycastle.crypto.util.PrivateKeyInfoFactory
+import org.bouncycastle.crypto.util.PublicKeyFactory
+import org.bouncycastle.crypto.util.SubjectPublicKeyInfoFactory
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
 import java.security.KeyPairGenerator
@@ -35,24 +39,24 @@ import javax.crypto.spec.SecretKeySpec
 
 class QuantumVaultManager(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("zombi_pqc_hybrid_vault_v76", Context.MODE_PRIVATE)
+        context.getSharedPreferences("zombi_pqc_hybrid_vault_v79", Context.MODE_PRIVATE)
     private val secureRandom = SecureRandom()
 
     companion object {
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-        private const val HW_AES_WRAP_ALIAS = "zombi_pqc_hw_aes256_wrap_v76"
-        private const val HW_ECDSA_SIGN_ALIAS = "zombi_pqc_hw_ecdsa_p256_v76"
+        private const val HW_AES_WRAP_ALIAS = "zombi_pqc_hw_aes256_wrap_v79"
+        private const val HW_ECDSA_SIGN_ALIAS = "zombi_pqc_hw_ecdsa_p256_v79"
 
-        private const val PREF_MLKEM_PUB = "mlkem1024_pub_b64"
-        private const val PREF_MLKEM_PRIV_WRAPPED = "mlkem1024_priv_hw_wrapped"
+        private const val PREF_MLKEM_SPKI = "mlkem1024_spki_b64"
+        private const val PREF_MLKEM_PKCS8_WRAPPED = "mlkem1024_pkcs8_hw_wrapped"
 
-        private const val PREF_MLDSA_PUB = "mldsa87_pub_b64"
-        private const val PREF_MLDSA_PRIV_WRAPPED = "mldsa87_priv_hw_wrapped"
+        private const val PREF_MLDSA_SPKI = "mldsa87_spki_b64"
+        private const val PREF_MLDSA_PKCS8_WRAPPED = "mldsa87_pkcs8_hw_wrapped"
         private const val PREF_OWNER_SEALED = "owner_identity_sealed"
 
         private const val GCM_TAG_BITS = 128
         private const val GCM_IV_BYTES = 12
-        private const val HKDF_INFO = "1MilZombieCustomsAI-Hybrid-MLKEM1024-MLDSA87-v76"
+        private const val HKDF_INFO = "1MilZombieCustomsAI-Hybrid-MLKEM1024-MLDSA87-v79"
     }
 
     init {
@@ -62,8 +66,8 @@ class QuantumVaultManager(context: Context) {
     }
 
     fun vaultStatusSummary(): String {
-        val kemPubB64 = prefs.getString(PREF_MLKEM_PUB, "").orEmpty()
-        val dsaPubB64 = prefs.getString(PREF_MLDSA_PUB, "").orEmpty()
+        val kemPubB64 = prefs.getString(PREF_MLKEM_SPKI, "").orEmpty()
+        val dsaPubB64 = prefs.getString(PREF_MLDSA_SPKI, "").orEmpty()
         val kemBytes = if (kemPubB64.isNotEmpty()) Base64.decode(kemPubB64, Base64.NO_WRAP).size else 0
         val dsaBytes = if (dsaPubB64.isNotEmpty()) Base64.decode(dsaPubB64, Base64.NO_WRAP).size else 0
         return "Hybrid PQC • ML-KEM-1024 (${kemBytes}B) + ML-DSA-87 (${dsaBytes}B) + Keystore AES-256-GCM / ECDSA-P256"
@@ -73,29 +77,19 @@ class QuantumVaultManager(context: Context) {
         prefs.edit().putBoolean(PREF_OWNER_SEALED, true).apply()
     }
 
-    /**
-     * Rotates ONLY the ML-KEM-1024 data-encryption keypair for forward secrecy.
-     * The ML-DSA-87 + Hardware ECDSA Owner Identity signing keys are NEVER rotated or wiped once sealed.
-     */
     fun rotateKemEncryptionKeysOnly() {
-        prefs.edit().remove(PREF_MLKEM_PUB).remove(PREF_MLKEM_PRIV_WRAPPED).apply()
+        prefs.edit().remove(PREF_MLKEM_SPKI).remove(PREF_MLKEM_PKCS8_WRAPPED).apply()
         ensureMlkemKeyPair()
     }
 
-    /**
-     * Hybrid Post-Quantum Signature (NIST FIPS 204 ML-DSA-87 + Hardware AndroidKeyStore ECDSA P-256).
-     * Both signatures MUST verify for an Owner record or vault envelope to be accepted.
-     */
     fun signHybridOwnerRecord(payloadBytes: ByteArray): String {
         val (_, mldsaPriv) = ensureMldsaKeyPair()
 
-        // 1. Post-Quantum Lattice Signature: ML-DSA-87
         val mldsaSigner = MLDSASigner()
         mldsaSigner.init(true, mldsaPriv)
         mldsaSigner.update(payloadBytes, 0, payloadBytes.size)
         val pqcSig = mldsaSigner.generateSignature()
 
-        // 2. Classical Hardware TEE Signature: ECDSA-SHA256 (secp256r1)
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         ensureHardwareEcdsaKeyPair()
         val privEntry = ks.getEntry(HW_ECDSA_SIGN_ALIAS, null) as KeyStore.PrivateKeyEntry
@@ -118,7 +112,6 @@ class QuantumVaultManager(context: Context) {
             val pqcSig = Base64.decode(obj.getString("mldsa87"), Base64.NO_WRAP)
             val hwSig = Base64.decode(obj.getString("ecdsaP256"), Base64.NO_WRAP)
 
-            // 1. Verify ML-DSA-87 signature
             val (mldsaPub, _) = ensureMldsaKeyPair()
             val mldsaVerifier = MLDSASigner()
             mldsaVerifier.init(false, mldsaPub)
@@ -126,7 +119,6 @@ class QuantumVaultManager(context: Context) {
             val pqcValid = mldsaVerifier.verifySignature(pqcSig)
             if (!pqcValid) return false
 
-            // 2. Verify Hardware Keystore ECDSA P-256 signature
             val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
             val cert = ks.getCertificate(HW_ECDSA_SIGN_ALIAS) ?: return false
             val ecdsa = Signature.getInstance("SHA256withECDSA")
@@ -138,19 +130,14 @@ class QuantumVaultManager(context: Context) {
         }
     }
 
-    /**
-     * Hybrid Post-Quantum Encryption + Hybrid Signature Authentication:
-     * Encapsulates via ML-KEM-1024 -> HKDF-SHA256 -> AES-256-GCM, wraps via Hardware Keystore AES-256-GCM,
-     * and signs the ciphertext envelope with ML-DSA-87 + Hardware ECDSA-P256.
-     */
     fun encryptQuantumHybrid(plaintext: String, associatedContext: String = "zombi-vault"): String {
         if (plaintext.isEmpty()) return ""
         val (pubKey, _) = ensureMlkemKeyPair()
 
         val kemGen = MLKEMGenerator(secureRandom)
         val encapsulated: SecretWithEncapsulation = kemGen.generateEncapsulated(pubKey)
-        val pqcSharedSecret = encapsulated.secret
-        val kemCiphertext = encapsulated.encapsulation
+        val pqcSharedSecret = encapsulated.secret.copyOf()
+        val kemCiphertext = encapsulated.encapsulation.copyOf()
 
         try {
             val hkdfSalt = ByteArray(32).also { secureRandom.nextBytes(it) }
@@ -182,7 +169,7 @@ class QuantumVaultManager(context: Context) {
             val dualSig = signHybridOwnerRecord(transcript)
 
             return JSONObject()
-                .put("v", "mlkem1024-mldsa87-aes256gcm-v2")
+                .put("v", "mlkem1024-mldsa87-aes256gcm-v3")
                 .put("kem", kemB64)
                 .put("salt", saltB64)
                 .put("iv", ivB64)
@@ -191,7 +178,6 @@ class QuantumVaultManager(context: Context) {
                 .toString()
         } finally {
             pqcSharedSecret.fill(0)
-            encapsulated.destroy()
         }
     }
 
@@ -248,14 +234,14 @@ class QuantumVaultManager(context: Context) {
     }
 
     private fun ensureMlkemKeyPair(): Pair<MLKEMPublicKeyParameters, MLKEMPrivateKeyParameters> {
-        val pubB64 = prefs.getString(PREF_MLKEM_PUB, null)
-        val wrappedPriv = prefs.getString(PREF_MLKEM_PRIV_WRAPPED, null)
-        if (!pubB64.isNullOrBlank() && !wrappedPriv.isNullOrBlank()) {
+        val spkiB64 = prefs.getString(PREF_MLKEM_SPKI, null)
+        val wrappedPkcs8 = prefs.getString(PREF_MLKEM_PKCS8_WRAPPED, null)
+        if (!spkiB64.isNullOrBlank() && !wrappedPkcs8.isNullOrBlank()) {
             try {
-                val pubBytes = Base64.decode(pubB64, Base64.NO_WRAP)
-                val privBytes = unwrapWithHardwareKeystore(wrappedPriv)
-                val pubParams = MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_1024, pubBytes)
-                val privParams = MLKEMPrivateKeyParameters(MLKEMParameters.ml_kem_1024, privBytes)
+                val spkiBytes = Base64.decode(spkiB64, Base64.NO_WRAP)
+                val pkcs8Bytes = unwrapWithHardwareKeystore(wrappedPkcs8)
+                val pubParams = PublicKeyFactory.createKey(spkiBytes) as MLKEMPublicKeyParameters
+                val privParams = PrivateKeyFactory.createKey(pkcs8Bytes) as MLKEMPrivateKeyParameters
                 return Pair(pubParams, privParams)
             } catch (_: Exception) {
             }
@@ -267,22 +253,26 @@ class QuantumVaultManager(context: Context) {
         val pub = kp.public as MLKEMPublicKeyParameters
         val priv = kp.private as MLKEMPrivateKeyParameters
 
+        val spkiEncoded = SubjectPublicKeyInfoFactory.createSubjectPublicKeyInfo(pub).encoded
+        val pkcs8Encoded = PrivateKeyInfoFactory.createPrivateKeyInfo(priv).encoded
+
         prefs.edit()
-            .putString(PREF_MLKEM_PUB, Base64.encodeToString(pub.encoded, Base64.NO_WRAP))
-            .putString(PREF_MLKEM_PRIV_WRAPPED, wrapWithHardwareKeystore(priv.encoded))
+            .putString(PREF_MLKEM_SPKI, Base64.encodeToString(spkiEncoded, Base64.NO_WRAP))
+            .putString(PREF_MLKEM_PKCS8_WRAPPED, wrapWithHardwareKeystore(pkcs8Encoded))
             .apply()
 
         return Pair(pub, priv)
     }
 
     private fun ensureMldsaKeyPair(): Pair<MLDSAPublicKeyParameters, MLDSAPrivateKeyParameters> {
-        val pubB64 = prefs.getString(PREF_MLDSA_PUB, null)
-        val wrappedPriv = prefs.getString(PREF_MLDSA_PRIV_WRAPPED, null)
-        if (!pubB64.isNullOrBlank() && !wrappedPriv.isNullOrBlank()) {
+        val spkiB64 = prefs.getString(PREF_MLDSA_SPKI, null)
+        val wrappedPkcs8 = prefs.getString(PREF_MLDSA_PKCS8_WRAPPED, null)
+        if (!spkiB64.isNullOrBlank() && !wrappedPkcs8.isNullOrBlank()) {
             try {
-                val privBytes = unwrapWithHardwareKeystore(wrappedPriv)
-                val privParams = MLDSAPrivateKeyParameters(MLDSAParameters.ml_dsa_87, privBytes)
-                val pubParams = privParams.publicKeyParameters
+                val spkiBytes = Base64.decode(spkiB64, Base64.NO_WRAP)
+                val pkcs8Bytes = unwrapWithHardwareKeystore(wrappedPkcs8)
+                val pubParams = PublicKeyFactory.createKey(spkiBytes) as MLDSAPublicKeyParameters
+                val privParams = PrivateKeyFactory.createKey(pkcs8Bytes) as MLDSAPrivateKeyParameters
                 return Pair(pubParams, privParams)
             } catch (e: Exception) {
                 if (prefs.getBoolean(PREF_OWNER_SEALED, false)) {
@@ -301,9 +291,12 @@ class QuantumVaultManager(context: Context) {
         val pub = kp.public as MLDSAPublicKeyParameters
         val priv = kp.private as MLDSAPrivateKeyParameters
 
+        val spkiEncoded = SubjectPublicKeyInfoFactory.createSubjectPublicKeyInfo(pub).encoded
+        val pkcs8Encoded = PrivateKeyInfoFactory.createPrivateKeyInfo(priv).encoded
+
         prefs.edit()
-            .putString(PREF_MLDSA_PUB, Base64.encodeToString(pub.encoded, Base64.NO_WRAP))
-            .putString(PREF_MLDSA_PRIV_WRAPPED, wrapWithHardwareKeystore(priv.encoded))
+            .putString(PREF_MLDSA_SPKI, Base64.encodeToString(spkiEncoded, Base64.NO_WRAP))
+            .putString(PREF_MLDSA_PKCS8_WRAPPED, wrapWithHardwareKeystore(pkcs8Encoded))
             .apply()
 
         return Pair(pub, priv)

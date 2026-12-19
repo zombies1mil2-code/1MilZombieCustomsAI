@@ -35,7 +35,7 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          gradle assembleDebug --stacktrace
+          gradle assembleDebug --console=plain
           cp app/build/outputs/apk/debug/app-debug.apk 1MilZombieCustomsAI.apk
 
       - name: Upload 1MilZombieCustomsAI APK Artifact
@@ -48,7 +48,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: latest-apk
-          name: "1MilZombieCustomsAI (Zombi v7.8 PQC) — Direct Android APK"
+          name: "1MilZombieCustomsAI (Zombi v7.9 PQC) — Direct Android APK"
           body: "Tap **1MilZombieCustomsAI.apk** under Assets below on your Android phone to download and install directly."
           files: 1MilZombieCustomsAI.apk
           fail_on_unmatched_files: true
