@@ -5,6 +5,9 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,18 +21,35 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Accept Android SDK Licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
       - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+          validate-wrappers: false
 
       - name: Build Debug APK
         run: |
-          gradle assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/1MilZombieCustomsAI-debug.apk
+          gradle assembleDebug --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk 1MilZombieCustomsAI.apk
 
       - name: Upload 1MilZombieCustomsAI APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: 1MilZombieCustomsAI-debug-apk
-          path: app/build/outputs/apk/debug/1MilZombieCustomsAI-debug.apk
+          path: 1MilZombieCustomsAI.apk
+
+      - name: Publish Direct-Download APK to GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: latest-apk
+          name: "1MilZombieCustomsAI (Zombi v7.7 PQC) — Direct Android APK"
+          body: "Tap **1MilZombieCustomsAI.apk** under Assets below on your Android phone to download and install directly."
+          files: 1MilZombieCustomsAI.apk
+          fail_on_unmatched_files: true
+          prerelease: false

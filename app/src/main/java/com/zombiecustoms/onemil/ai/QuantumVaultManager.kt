@@ -280,10 +280,9 @@ class QuantumVaultManager(context: Context) {
         val wrappedPriv = prefs.getString(PREF_MLDSA_PRIV_WRAPPED, null)
         if (!pubB64.isNullOrBlank() && !wrappedPriv.isNullOrBlank()) {
             try {
-                val pubBytes = Base64.decode(pubB64, Base64.NO_WRAP)
                 val privBytes = unwrapWithHardwareKeystore(wrappedPriv)
-                val pubParams = MLDSAPublicKeyParameters(MLDSAParameters.ml_dsa_87, pubBytes)
                 val privParams = MLDSAPrivateKeyParameters(MLDSAParameters.ml_dsa_87, privBytes)
+                val pubParams = privParams.publicKeyParameters
                 return Pair(pubParams, privParams)
             } catch (e: Exception) {
                 if (prefs.getBoolean(PREF_OWNER_SEALED, false)) {
